@@ -79,4 +79,11 @@ internal static class NativeMethods
         ref BLUETOOTH_DEVICE_INFO pbtdi,
         ref Guid pGuidService,
         uint dwServiceFlags);
+
+    [DllImport("Irprops.cpl", SetLastError = true)]
+    public static extern uint BluetoothEnumerateInstalledServices(
+        IntPtr hRadio,
+        ref BLUETOOTH_DEVICE_INFO pbtdi,
+        ref uint pcServiceInout,
+        [Out] Guid[]? pGuidServices);
 }

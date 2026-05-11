@@ -80,7 +80,33 @@ public sealed class WindowsBluetoothService : IBluetoothService
         await _toggleGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await Task.Run(() => SetServiceState(address, flag), ct).ConfigureAwait(false);
+            if (!TryFindDevice(address, out var info))
+            {
+                return;
+            }
+
+            // For disable: only touch services actually installed on the device — usually 1–2 of the 4.
+            // For enable: try them all (an enable on a not-yet-installed profile is what registers it).
+            var targets = flag == NativeMethods.BLUETOOTH_SERVICE_DISABLE
+                ? GetInstalledAudioServices(info)
+                : BluetoothServiceGuids.AudioServices;
+
+            if (targets.Length == 0)
+            {
+                return;
+            }
+
+            // Fan out in parallel — Windows blocks per-call until each profile actually attaches/detaches,
+            // so serialising 4 of these is what made disconnect ~10 s.
+            var tasks = new Task[targets.Length];
+            for (var i = 0; i < targets.Length; i++)
+            {
+                var guid = targets[i];
+                var infoCopy = info; // each thread gets its own struct — ref-marshalled, must not alias.
+                tasks[i] = Task.Run(() => SetSingleServiceState(infoCopy, guid, flag), ct);
+            }
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
         }
         finally
         {
@@ -88,24 +114,48 @@ public sealed class WindowsBluetoothService : IBluetoothService
         }
     }
 
-    private static void SetServiceState(ulong address, uint flag)
+    private static void SetSingleServiceState(NativeMethods.BLUETOOTH_DEVICE_INFO info, Guid serviceGuid, uint flag)
     {
-        if (!TryFindDevice(address, out var info))
+        var guid = serviceGuid;
+        var result = NativeMethods.BluetoothSetServiceState(IntPtr.Zero, ref info, ref guid, flag);
+        if (result is NativeMethods.ERROR_SUCCESS or NativeMethods.ERROR_SERVICE_DOES_NOT_EXIST)
         {
             return;
         }
 
-        foreach (var guid in BluetoothServiceGuids.AudioServices)
-        {
-            var serviceGuid = guid;
-            var result = NativeMethods.BluetoothSetServiceState(IntPtr.Zero, ref info, ref serviceGuid, flag);
-            if (result is NativeMethods.ERROR_SUCCESS or NativeMethods.ERROR_SERVICE_DOES_NOT_EXIST)
-            {
-                continue;
-            }
+        throw new Win32Exception((int)result);
+    }
 
-            throw new Win32Exception((int)result);
+    private static Guid[] GetInstalledAudioServices(NativeMethods.BLUETOOTH_DEVICE_INFO info)
+    {
+        uint count = 0;
+        // First call with null buffer to learn the count.
+        NativeMethods.BluetoothEnumerateInstalledServices(IntPtr.Zero, ref info, ref count, null);
+        if (count == 0)
+        {
+            return [];
         }
+
+        var buffer = new Guid[count];
+        var result = NativeMethods.BluetoothEnumerateInstalledServices(IntPtr.Zero, ref info, ref count, buffer);
+        if (result != NativeMethods.ERROR_SUCCESS)
+        {
+            // Fall back to trying all four — safe, just slower.
+            return BluetoothServiceGuids.AudioServices;
+        }
+
+        // Intersect with the audio set so we never poke unrelated profiles.
+        var audioSet = new HashSet<Guid>(BluetoothServiceGuids.AudioServices);
+        var matches = new List<Guid>(buffer.Length);
+        for (var i = 0; i < count; i++)
+        {
+            if (audioSet.Contains(buffer[i]))
+            {
+                matches.Add(buffer[i]);
+            }
+        }
+
+        return matches.ToArray();
     }
 
     private static bool TryFindDevice(ulong address, out NativeMethods.BLUETOOTH_DEVICE_INFO info)
