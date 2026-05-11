@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -26,7 +28,8 @@ public sealed class TrayIconController : IDisposable
     private readonly TrayIcons _trayIcons;
 
     private IReadOnlyList<BluetoothDeviceInfo> _lastDevices = [];
-    private int _refreshing;
+    private readonly object _refreshLock = new();
+    private Task? _currentRefresh;
 
     public TrayIconController(IBluetoothService bluetooth, IClassicDesktopStyleApplicationLifetime desktop)
     {
@@ -65,7 +68,22 @@ public sealed class TrayIconController : IDisposable
         }
     }
 
-    private void OnTrayClicked(object? sender, EventArgs e) => _ = RefreshAsync();
+    private async void OnTrayClicked(object? sender, EventArgs e)
+    {
+        // Force a fresh enumeration BEFORE opening the menu so the user sees current state.
+        try
+        {
+            await RefreshAsync().ConfigureAwait(true);
+        }
+        catch { }
+
+        // Avalonia's TrayIcon opens the NativeMenu only on right-click. Synthesize one at the
+        // current cursor position so left-click also opens the menu.
+        if (OperatingSystem.IsWindows())
+        {
+            OpenMenuViaSyntheticRightClick();
+        }
+    }
 
     private async Task RunPollLoopAsync(CancellationToken ct)
     {
@@ -80,13 +98,24 @@ public sealed class TrayIconController : IDisposable
         catch (OperationCanceledException) { }
     }
 
-    private async Task RefreshAsync()
+    private Task RefreshAsync()
     {
-        if (Interlocked.Exchange(ref _refreshing, 1) == 1)
+        // Coalesce concurrent callers onto a single in-flight refresh so the click handler can
+        // await whatever's already running instead of skipping and opening with stale data.
+        lock (_refreshLock)
         {
-            return;
-        }
+            if (_currentRefresh is { IsCompleted: false })
+            {
+                return _currentRefresh;
+            }
 
+            _currentRefresh = DoRefreshAsync();
+            return _currentRefresh;
+        }
+    }
+
+    private async Task DoRefreshAsync()
+    {
         try
         {
             var devices = await _bluetooth.GetPairedDevicesAsync(_cts.Token).ConfigureAwait(false);
@@ -101,11 +130,19 @@ public sealed class TrayIconController : IDisposable
         {
             // Swallow — next poll will retry. The tray UI shouldn't crash on a transient native failure.
         }
-        finally
-        {
-            Interlocked.Exchange(ref _refreshing, 0);
-        }
     }
+
+    [SupportedOSPlatform("windows")]
+    private static void OpenMenuViaSyntheticRightClick()
+    {
+        const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+        const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+        mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
 
     private void RebuildMenu(IReadOnlyList<BluetoothDeviceInfo> devices, bool loading)
     {
