@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
+using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -30,6 +30,13 @@ public sealed class TrayIconController : IDisposable
     private IReadOnlyList<BluetoothDeviceInfo> _lastDevices = [];
     private readonly object _refreshLock = new();
     private Task? _currentRefresh;
+
+    // Cached reflection bits for opening the NativeMenu on left-click.
+    // Avalonia exposes no public API for this; we invoke the same internal path right-click uses.
+    // See https://github.com/AvaloniaUI/Avalonia/discussions/15859.
+    private static readonly PropertyInfo? TrayIconImplProperty =
+        typeof(TrayIcon).GetProperty("Impl", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static MethodInfo? _onRightClickedMethod;
 
     public TrayIconController(IBluetoothService bluetooth, IClassicDesktopStyleApplicationLifetime desktop)
     {
@@ -77,11 +84,28 @@ public sealed class TrayIconController : IDisposable
         }
         catch { }
 
-        // Avalonia's TrayIcon opens the NativeMenu only on right-click. Synthesize one at the
-        // current cursor position so left-click also opens the menu.
-        if (OperatingSystem.IsWindows())
+        // Avalonia's TrayIcon opens the NativeMenu only on right-click. Reuse its internal
+        // right-click handler so left-click also opens the menu.
+        OpenMenu();
+    }
+
+    private void OpenMenu()
+    {
+        try
         {
-            OpenMenuViaSyntheticRightClick();
+            var impl = TrayIconImplProperty?.GetValue(_trayIcon);
+            if (impl is null)
+            {
+                return;
+            }
+
+            var method = _onRightClickedMethod ??= impl.GetType()
+                .GetMethod("OnRightClicked", BindingFlags.NonPublic | BindingFlags.Instance);
+            method?.Invoke(impl, null);
+        }
+        catch
+        {
+            // If Avalonia ever renames the internal method, silently fall back to right-click-only behavior.
         }
     }
 
@@ -131,18 +155,6 @@ public sealed class TrayIconController : IDisposable
             // Swallow — next poll will retry. The tray UI shouldn't crash on a transient native failure.
         }
     }
-
-    [SupportedOSPlatform("windows")]
-    private static void OpenMenuViaSyntheticRightClick()
-    {
-        const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
-        const uint MOUSEEVENTF_RIGHTUP = 0x0010;
-        mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero);
-    }
-
-    [DllImport("user32.dll")]
-    private static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
 
     private void RebuildMenu(IReadOnlyList<BluetoothDeviceInfo> devices, bool loading)
     {
