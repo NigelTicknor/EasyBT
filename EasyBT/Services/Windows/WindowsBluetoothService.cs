@@ -86,10 +86,21 @@ public sealed class WindowsBluetoothService : IBluetoothService
             }
 
             // For disable: only touch services actually installed on the device — usually 1–2 of the 4.
-            // For enable: try them all (an enable on a not-yet-installed profile is what registers it).
-            var targets = flag == NativeMethods.BLUETOOTH_SERVICE_DISABLE
-                ? GetInstalledAudioServices(info)
-                : BluetoothServiceGuids.AudioServices;
+            // For enable: try them all (an enable on a not-yet-installed profile is what registers it),
+            // EXCEPT we skip profiles whose corresponding Windows audio endpoint the user has disabled.
+            // Calling ENABLE on HFP/HSP for a device whose Headset endpoints are disabled re-attaches
+            // those services and triggers Windows' PnP arrival path, which clobbers the user's
+            // persisted Disabled state and flips the endpoints back to Active.
+            Guid[] targets;
+            if (flag == NativeMethods.BLUETOOTH_SERVICE_DISABLE)
+            {
+                targets = GetInstalledAudioServices(info);
+            }
+            else
+            {
+                var suppressed = AudioEndpointInspector.GetDisabledProfilesFor(address, info.szName ?? string.Empty);
+                targets = FilterByEndpointState(BluetoothServiceGuids.AudioServices, suppressed);
+            }
 
             if (targets.Length == 0)
             {
@@ -124,6 +135,27 @@ public sealed class WindowsBluetoothService : IBluetoothService
         }
 
         throw new Win32Exception((int)result);
+    }
+
+    private static Guid[] FilterByEndpointState(Guid[] services, AudioProfileSuppression suppressed)
+    {
+        if (suppressed == AudioProfileSuppression.None)
+        {
+            return services;
+        }
+
+        var skipHeadphones = (suppressed & AudioProfileSuppression.HeadphonesDisabled) != 0;
+        var skipHeadset    = (suppressed & AudioProfileSuppression.HeadsetDisabled) != 0;
+
+        var kept = new List<Guid>(services.Length);
+        foreach (var g in services)
+        {
+            if (skipHeadphones && BluetoothServiceGuids.IsHeadphonesProfile(g)) continue;
+            if (skipHeadset && BluetoothServiceGuids.IsHeadsetProfile(g)) continue;
+            kept.Add(g);
+        }
+
+        return kept.ToArray();
     }
 
     private static Guid[] GetInstalledAudioServices(NativeMethods.BLUETOOTH_DEVICE_INFO info)
