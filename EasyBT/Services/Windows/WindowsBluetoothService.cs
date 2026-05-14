@@ -51,14 +51,22 @@ public sealed class WindowsBluetoothService : IBluetoothService
             return devices;
         }
 
+        // Read battery once per refresh — the SetupAPI walk is the expensive part of the
+        // operation, doing it per-device would be O(n²).
+        var batteryByAddress = BluetoothBatteryReader.Snapshot();
+
         try
         {
             do
             {
+                batteryByAddress.TryGetValue(info.Address, out var battery);
+                int? batteryNullable = battery > 0 ? battery : null;
+
                 devices.Add(new BluetoothDeviceInfo(
                     info.Address,
                     string.IsNullOrWhiteSpace(info.szName) ? FormatAddress(info.Address) : info.szName,
-                    info.fConnected));
+                    info.fConnected,
+                    batteryNullable));
 
                 info = new NativeMethods.BLUETOOTH_DEVICE_INFO
                 {

@@ -170,11 +170,35 @@ public sealed class TrayIconController : IDisposable
         }
         else
         {
+            // Avalonia's tray popup renders the NativeMenu with its own controls (not a
+            // Win32 HMENU), so the \t-as-right-align convention does nothing. We can't
+            // measure glyph widths from here, so approximate right alignment by padding
+            // every name out to the widest one — percentages then sit in a rough column
+            // near the right edge. Proportional font means it won't be glyph-perfect,
+            // but it lines up far better than no padding at all.
+            var widestName = 0;
+            foreach (var d in devices)
+            {
+                if (d.Name.Length > widestName) widestName = d.Name.Length;
+            }
+
             foreach (var device in devices)
             {
                 var prefix = device.IsConnected ? "● " : "○ ";
                 var captured = device;
-                _menu.Items.Add(new NativeMenuItem(prefix + device.Name)
+
+                string label;
+                if (device.IsConnected && device.BatteryPercent is { } pct)
+                {
+                    var padded = device.Name.PadRight(widestName);
+                    label = $"{prefix}{padded}    {pct,3}%";
+                }
+                else
+                {
+                    label = prefix + device.Name;
+                }
+
+                _menu.Items.Add(new NativeMenuItem(label)
                 {
                     Command = new RelayCommand(() => _ = ToggleAsync(captured)),
                 });

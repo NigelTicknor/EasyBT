@@ -154,6 +154,81 @@ internal static class NativeMethods
     [DllImport("advapi32.dll")]
     public static extern int RegCloseKey(IntPtr hKey);
 
+    // ---- SetupAPI (battery + bluetooth address per device) -------------------------------
+    // We use the unified device property model (DEVPROPKEY/DEVPROP_TYPE) introduced in
+    // Windows Vista to read DEVPKEY_Device_BatteryLevel, which Windows 10 1809+ populates
+    // for both BLE and classic BT devices that report battery (HID/HoGP, AVRCP 1.6, BAS).
+
+    public const uint DIGCF_PRESENT    = 0x00000002;
+    public const uint DIGCF_ALLCLASSES = 0x00000004;
+
+    public const uint DEVPROP_TYPE_BYTE   = 0x00000003;
+    public const uint DEVPROP_TYPE_STRING = 0x00000012;
+
+    public const int ERROR_NO_MORE_ITEMS_INT  = 259;
+    public const int ERROR_NOT_FOUND          = 1168;
+    public const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SP_DEVINFO_DATA
+    {
+        public uint cbSize;
+        public Guid ClassGuid;
+        public uint DevInst;
+        public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DEVPROPKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    // {104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2 — DEVPROP_TYPE_BYTE (0x00–0x64, 0xFF = unknown)
+    public static readonly DEVPROPKEY DEVPKEY_Device_BatteryLevel = new()
+    {
+        fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"),
+        pid = 2,
+    };
+
+    // {2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}, 1 — DEVPROP_TYPE_STRING ("F4C88AA1B2C3")
+    public static readonly DEVPROPKEY DEVPKEY_Bluetooth_DeviceAddress = new()
+    {
+        fmtid = new Guid("2BD67D8B-8BEB-48D5-87E0-6CDA3428040A"),
+        pid = 1,
+    };
+
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr SetupDiGetClassDevs(
+        IntPtr classGuid,
+        IntPtr enumerator,
+        IntPtr hwndParent,
+        uint flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetupDiEnumDeviceInfo(
+        IntPtr deviceInfoSet,
+        uint memberIndex,
+        ref SP_DEVINFO_DATA deviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "SetupDiGetDevicePropertyW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetupDiGetDeviceProperty(
+        IntPtr deviceInfoSet,
+        ref SP_DEVINFO_DATA deviceInfoData,
+        ref DEVPROPKEY propertyKey,
+        out uint propertyType,
+        IntPtr propertyBuffer,
+        uint propertyBufferSize,
+        out uint requiredSize,
+        uint flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
     public static readonly PROPERTYKEY PKEY_Device_FriendlyName = new()
     {
         fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"),
